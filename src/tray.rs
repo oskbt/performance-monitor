@@ -1,4 +1,4 @@
-//! タスクトレイのアイコン。左クリックで表示/非表示、右クリックでメニュー。
+//! タスクトレイのアイコン。左クリックで表示/非表示、右クリックでメニュー（表示切替・リスタート・終了）。
 
 use crate::icon;
 use crate::winutil::{self, SendHwnd};
@@ -13,9 +13,15 @@ use windows::Win32::Foundation::HWND;
 /// egui の更新処理が動かないことがあるため、表示切替は Win32 API で直接行う。
 pub fn create(hwnd: HWND, ctx: egui::Context) -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let toggle_item = MenuItem::new("表示 / 非表示", true, None);
+    let restart_item = MenuItem::new("リスタート", true, None);
     let quit_item = MenuItem::new("終了", true, None);
     let menu = Menu::new();
-    menu.append_items(&[&toggle_item, &PredefinedMenuItem::separator(), &quit_item])?;
+    menu.append_items(&[
+        &toggle_item,
+        &PredefinedMenuItem::separator(),
+        &restart_item,
+        &quit_item,
+    ])?;
 
     let size = 32;
     let tray = TrayIconBuilder::new()
@@ -48,14 +54,28 @@ pub fn create(hwnd: HWND, ctx: egui::Context) -> Result<TrayIcon, Box<dyn std::e
         }
     }));
 
-    let (toggle_id, quit_id) = (toggle_item.id().clone(), quit_item.id().clone());
+    let (toggle_id, restart_id, quit_id) =
+        (toggle_item.id().clone(), restart_item.id().clone(), quit_item.id().clone());
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == toggle_id {
             toggle(&ctx);
+        } else if event.id == restart_id {
+            restart(hwnd.get());
         } else if event.id == quit_id {
             winutil::request_close(hwnd.get());
         }
     }));
 
     Ok(tray)
+}
+
+/// 新しいプロセスをウィンドウ位置リセット付きで起動してから、自分を通常の手順で閉じる。
+/// 起動できなければ何もしない（今のウィンドウは残す）。
+fn restart(hwnd: HWND) {
+    let spawned = std::env::current_exe()
+        .and_then(|exe| std::process::Command::new(exe).arg(crate::RESET_POSITION_ARG).spawn());
+    match spawned {
+        Ok(_) => winutil::request_close(hwnd),
+        Err(e) => log::error!("リスタートできません: {e}"),
+    }
 }
