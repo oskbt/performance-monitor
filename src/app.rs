@@ -256,6 +256,7 @@ impl eframe::App for MonitorApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.config.save();
+        tray::spawn_if_restart_requested();
     }
 }
 
