@@ -5,7 +5,11 @@ use crate::winutil::{self, SendHwnd};
 use eframe::egui;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::HWND;
+
+/// トレイメニューの「リスタート」が選ばれた。終了処理（設定の保存）の後に新しいプロセスを起動する。
+pub static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// トレイアイコンを作る。戻り値を破棄するとアイコンが消えるので保持すること。
 ///
@@ -60,7 +64,8 @@ pub fn create(hwnd: HWND, ctx: egui::Context) -> Result<TrayIcon, Box<dyn std::e
         if event.id == toggle_id {
             toggle(&ctx);
         } else if event.id == restart_id {
-            restart(hwnd.get());
+            RESTART_REQUESTED.store(true, Ordering::Relaxed);
+            winutil::request_close(hwnd.get());
         } else if event.id == quit_id {
             winutil::request_close(hwnd.get());
         }
@@ -69,13 +74,14 @@ pub fn create(hwnd: HWND, ctx: egui::Context) -> Result<TrayIcon, Box<dyn std::e
     Ok(tray)
 }
 
-/// 新しいプロセスをウィンドウ位置リセット付きで起動してから、自分を通常の手順で閉じる。
-/// 起動できなければ何もしない（今のウィンドウは残す）。
-fn restart(hwnd: HWND) {
-    let spawned = std::env::current_exe()
-        .and_then(|exe| std::process::Command::new(exe).arg(crate::RESET_POSITION_ARG).spawn());
-    match spawned {
-        Ok(_) => winutil::request_close(hwnd),
-        Err(e) => log::error!("リスタートできません: {e}"),
+/// リスタートが選ばれていれば、新しいプロセスを起動する。設定を保存した後に呼ぶこと
+/// （新しいプロセスは起動時に設定を読むため、先に起動すると古い位置で開いてしまう）。
+pub fn spawn_if_restart_requested() {
+    if !RESTART_REQUESTED.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Err(e) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn())
+    {
+        log::error!("リスタートできません: {e}");
     }
 }

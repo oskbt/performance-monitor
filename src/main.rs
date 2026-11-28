@@ -13,16 +13,9 @@ mod winutil;
 
 use eframe::egui;
 
-/// 起動引数。保存されたウィンドウ位置を使わず、既定のサイズで画面中央に開く。
-/// トレイメニューの「リスタート」が付けて起動する（画面外に出たウィンドウを取り戻すため）。
-pub const RESET_POSITION_ARG: &str = "--reset-position";
-
 fn main() -> eframe::Result {
     env_logger::init();
-    let mut config = config::Config::load();
-    if std::env::args().any(|a| a == RESET_POSITION_ARG) {
-        config.window = None;
-    }
+    let config = config::Config::load();
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("Performance Monitor")

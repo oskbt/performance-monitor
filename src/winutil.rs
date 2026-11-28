@@ -3,7 +3,9 @@
 use crate::config::WindowRect;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IsIconic, IsWindowVisible, PostMessageW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
     SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WM_CLOSE,
@@ -70,7 +72,11 @@ pub fn window_rect(hwnd: HWND) -> Option<WindowRect> {
     }
 }
 
-/// 保存された位置へウィンドウを移動する。どのモニターにも掛からない位置なら何もしない。
+/// 画面内に見えている必要がある最小の幅・高さ（物理ピクセル）。これだけ見えていればドラッグで戻せる。
+const MIN_VISIBLE: i32 = 50;
+
+/// 保存された位置へウィンドウを移動する。画面にほとんど映らない位置なら何もしない
+/// （既定の画面中央のまま開く）。
 pub fn restore_window_rect(hwnd: HWND, rect: WindowRect) -> bool {
     if rect.width < 100 || rect.height < 60 {
         return false;
@@ -82,7 +88,12 @@ pub fn restore_window_rect(hwnd: HWND, rect: WindowRect) -> bool {
         bottom: rect.y + rect.height,
     };
     unsafe {
-        if MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid() {
+        let monitor = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);
+        if monitor.is_invalid() {
+            return false;
+        }
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() || !visible_enough(r, info.rcWork) {
             return false;
         }
         SetWindowPos(
@@ -95,5 +106,41 @@ pub fn restore_window_rect(hwnd: HWND, rect: WindowRect) -> bool {
             SWP_NOZORDER | SWP_NOACTIVATE,
         )
         .is_ok()
+    }
+}
+
+/// `window` と作業領域 `work` の重なりが、縦横とも MIN_VISIBLE 以上あるか。
+fn visible_enough(window: RECT, work: RECT) -> bool {
+    let w = window.right.min(work.right) - window.left.max(work.left);
+    let h = window.bottom.min(work.bottom) - window.top.max(work.top);
+    w >= MIN_VISIBLE && h >= MIN_VISIBLE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT { left, top, right, bottom }
+    }
+
+    const WORK: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+
+    #[test]
+    fn inside_is_visible() {
+        assert!(visible_enough(rect(100, 100, 800, 500), WORK));
+    }
+
+    #[test]
+    fn mostly_off_screen_is_not_visible() {
+        // 右端に 10px だけ掛かっている
+        assert!(!visible_enough(rect(1910, 100, 2610, 500), WORK));
+        // タスクバーの裏（作業領域の下）にだけ掛かっている
+        assert!(!visible_enough(rect(100, 1030, 800, 1430), WORK));
+    }
+
+    #[test]
+    fn partly_visible_is_enough() {
+        assert!(visible_enough(rect(1800, 100, 2500, 500), WORK));
     }
 }
