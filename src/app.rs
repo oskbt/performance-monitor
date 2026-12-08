@@ -29,6 +29,8 @@ pub struct MonitorApp {
     /// Windows 起動時の自動起動。レジストリが正なので設定ファイルには保存しない。
     autostart: bool,
     fonts: JapaneseFonts,
+    /// 起動後、最初のデータが揃った時点で全タイルが収まるよう高さを伸ばす。済んだら false。
+    fit_height_pending: bool,
     /// タスクトレイのアイコン。破棄するとトレイから消えるため保持する。
     _tray: Option<tray_icon::TrayIcon>,
 }
@@ -61,6 +63,7 @@ impl MonitorApp {
             all_tiles: Vec::new(),
             autostart: autostart::is_enabled(),
             fonts,
+            fit_height_pending: true,
             _tray: tray,
         }
     }
@@ -144,6 +147,23 @@ impl MonitorApp {
     }
 }
 
+impl MonitorApp {
+    /// ウィンドウの内側の高さが `needed`（論理ピクセル）に満たなければ、その分だけ伸ばす。
+    /// 作業領域に収まる範囲で伸ばし、下にはみ出す場合は上へずらす。固定中は何もしない。
+    fn grow_to_fit(&self, ctx: &egui::Context, needed: f32) {
+        if self.config.locked {
+            return;
+        }
+        let Some(hwnd) = self.hwnd else { return };
+        let current = ctx.input(|i| i.viewport_rect().height());
+        let shortage = needed - current;
+        if shortage > 0.5 {
+            let delta = (shortage * ctx.pixels_per_point()).ceil() as i32;
+            winutil::grow_height(hwnd, delta);
+        }
+    }
+}
+
 impl eframe::App for MonitorApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
@@ -183,6 +203,9 @@ impl eframe::App for MonitorApp {
         let locked = self.config.locked;
         let resizing = !locked && handle_edge_resize(ctx);
         let compact = self.config.compact;
+        // データが揃ってから（GPU・ディスクなどのタイルが出てから）高さを合わせる
+        let fit_height = self.fit_height_pending && self.history.lock().unwrap().latest().is_some();
+        let mut content_h = None;
         // 背景は透明にしてタイルだけを見せる
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.inner_margin(TILE_GAP))
@@ -233,6 +256,7 @@ impl eframe::App for MonitorApp {
                             .iter()
                             .map(|hs| hs.iter().sum::<f32>() + TILE_GAP * (hs.len() - 1) as f32)
                             .fold(0.0, f32::max);
+                        content_h = Some(total_h);
                         let total_w = column_w * n as f32 + TILE_GAP * (n - 1) as f32;
                         let (area, _) =
                             ui.allocate_exact_size(vec2(total_w, total_h), egui::Sense::hover());
@@ -252,6 +276,11 @@ impl eframe::App for MonitorApp {
                         }
                     });
             });
+
+        if fit_height && let Some(total_h) = content_h {
+            self.fit_height_pending = false;
+            self.grow_to_fit(ctx, total_h + TILE_GAP * 2.0);
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
