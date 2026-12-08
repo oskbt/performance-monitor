@@ -4,7 +4,8 @@ use crate::config::WindowRect;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+    MonitorFromWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IsIconic, IsWindowVisible, PostMessageW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
@@ -109,6 +110,47 @@ pub fn restore_window_rect(hwnd: HWND, rect: WindowRect) -> bool {
     }
 }
 
+/// ウィンドウの高さを `delta`（物理ピクセル）だけ伸ばす。作業領域の高さを上限とし、
+/// 下端が作業領域からはみ出す場合は上へずらす。
+pub fn grow_height(hwnd: HWND, delta: i32) {
+    unsafe {
+        let mut r = RECT::default();
+        if IsIconic(hwnd).as_bool() || GetWindowRect(hwnd, &mut r).is_err() {
+            return;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let (top, height) = grown_rect(r, info.rcWork, delta);
+        if height == r.bottom - r.top && top == r.top {
+            return;
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            r.left,
+            top,
+            r.right - r.left,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// 高さを伸ばしたあとの (上端, 高さ)。縮めることはない。
+fn grown_rect(window: RECT, work: RECT, delta: i32) -> (i32, i32) {
+    let height = window.bottom - window.top;
+    let new_height = (height + delta.max(0)).min(work.bottom - work.top).max(height);
+    let top = if window.top + new_height > work.bottom {
+        (work.bottom - new_height).max(work.top).min(window.top)
+    } else {
+        window.top
+    };
+    (top, new_height)
+}
+
 /// `window` と作業領域 `work` の重なりが、縦横とも MIN_VISIBLE 以上あるか。
 fn visible_enough(window: RECT, work: RECT) -> bool {
     let w = window.right.min(work.right) - window.left.max(work.left);
@@ -137,6 +179,21 @@ mod tests {
         assert!(!visible_enough(rect(1910, 100, 2610, 500), WORK));
         // タスクバーの裏（作業領域の下）にだけ掛かっている
         assert!(!visible_enough(rect(100, 1030, 800, 1430), WORK));
+    }
+
+    #[test]
+    fn grow_within_work_area() {
+        assert_eq!(grown_rect(rect(100, 100, 800, 500), WORK, 200), (100, 600));
+    }
+
+    #[test]
+    fn grow_shifts_up_at_bottom() {
+        assert_eq!(grown_rect(rect(100, 600, 800, 1000), WORK, 200), (440, 600));
+    }
+
+    #[test]
+    fn grow_is_capped_by_work_area() {
+        assert_eq!(grown_rect(rect(100, 100, 800, 900), WORK, 1000), (0, 1040));
     }
 
     #[test]
